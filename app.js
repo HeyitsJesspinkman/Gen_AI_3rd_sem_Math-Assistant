@@ -1,0 +1,228 @@
+require('dotenv').config();
+const express = require('express');
+const crypto = require('crypto');
+const path = require('path');
+const store = require('./store');
+const { ask, prompts, ApiError, CHAT_SYSTEM } = require('./gemini');
+
+const app = express();
+app.use(express.json({ limit: '50kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const MAX_INPUT = 2000;
+const RATE_LIMIT = 60; // requests per minute per key
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const demoKey = () => process.env.DEMO_API_KEY || 'demo-key-change-me';
+const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+const safeEq = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+// ---------- helpers ----------
+const hits = new Map();
+function rateLimit(id, res) {
+  const now = Date.now();
+  const list = (hits.get(id) || []).filter((t) => now - t < 60000);
+  if (list.length >= RATE_LIMIT) {
+    res.set('Retry-After', '60');
+    throw new ApiError(429, 'RATE_LIMITED', `Rate limit of ${RATE_LIMIT} requests per minute exceeded.`);
+  }
+  list.push(now); hits.set(id, list);
+}
+
+const auth = wrap(async (req, res, next) => {
+  const key = req.get('x-api-key');
+  if (!key) throw new ApiError(401, 'MISSING_API_KEY', 'Send your API key in the x-api-key header.');
+  if (safeEq(key, demoKey())) req.keyId = 'demo';
+  else {
+    const db = await store.load();
+    const rec = db.keys.find((k) => k.hash === sha(key) && !k.revoked);
+    if (!rec) throw new ApiError(403, 'INVALID_API_KEY', 'The API key is invalid or revoked.');
+    req.keyId = rec.id;
+  }
+  rateLimit(req.keyId, res);
+  next();
+});
+
+function text(v, name) {
+  if (typeof v !== 'string' || !v.trim()) throw new ApiError(400, 'INVALID_INPUT', `"${name}" is required and must be a non-empty string.`);
+  if (v.length > MAX_INPUT) throw new ApiError(400, 'INPUT_TOO_LONG', `"${name}" must be at most ${MAX_INPUT} characters.`);
+  return v.trim();
+}
+function jsonBody(req) {
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new ApiError(400, 'INVALID_INPUT', 'Request body must be a JSON object.');
+  }
+  return body;
+}
+
+async function fireWebhooks(keyId, event, data) {
+  const db = await store.load();
+  const hooks = db.webhooks.filter((h) => h.owner === keyId && h.events.includes(event));
+  if (!hooks.length) return;
+  const body = JSON.stringify({ id: 'evt_' + crypto.randomBytes(6).toString('hex'), event, created: new Date().toISOString(), data });
+  const sig = 'sha256=' + crypto.createHmac('sha256', process.env.WEBHOOK_SECRET || 'change-this-webhook-secret').update(body).digest('hex');
+  await Promise.allSettled(hooks.map(async (h) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      await fetch(h.url, { method: 'POST', signal: ctrl.signal, body,
+        headers: { 'Content-Type': 'application/json', 'X-Signature': sig, 'X-Event': event } });
+    } catch { /* receiver unreachable; ignore */ } finally { clearTimeout(t); }
+  }));
+}
+
+async function job(req, event, result) {
+  const out = { id: 'job_' + crypto.randomBytes(6).toString('hex'), status: 'completed', result };
+  await fireWebhooks(req.keyId, event, out);
+  return out;
+}
+
+// ---------- public ----------
+const v1 = express.Router();
+app.get('/api/config', (req, res) => res.json({ demoKey: demoKey() }));
+app.get('/api/health', (req, res) => res.json({ status: 'ok', geminiConfigured: !!process.env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY.startsWith('your_') }));
+
+// ---------- admin ----------
+v1.post('/admin/keys', wrap(async (req, res) => {
+  const admin = req.get('x-admin-key');
+  if (!admin) throw new ApiError(401, 'MISSING_ADMIN_KEY', 'Send the admin key in the x-admin-key header.');
+  if (!safeEq(admin, process.env.ADMIN_KEY || 'change-this-admin-key')) throw new ApiError(403, 'INVALID_ADMIN_KEY', 'The admin key is invalid.');
+  const name = text(jsonBody(req).name, 'name');
+  const key = 'emk_' + crypto.randomBytes(24).toString('hex');
+  const db = await store.load();
+  const rec = { id: 'key_' + crypto.randomBytes(4).toString('hex'), name, hash: sha(key), created: new Date().toISOString(), revoked: false };
+  db.keys.push(rec); await store.save(db);
+  res.status(201).json({ id: rec.id, name, apiKey: key, note: 'Store this key now. It cannot be shown again.' });
+}));
+
+// ---------- authenticated ----------
+v1.use(auth);
+
+// ---- conversation history (same JSON/Redis store, one record per browser) ----
+const ownerKey = (req) => {
+  const c = req.get('x-client-id') || '';
+  if (!/^[\w-]{16,64}$/.test(c)) throw new ApiError(400, 'INVALID_CLIENT_ID', 'Send a 16 to 64 character x-client-id header.');
+  return 'chats_' + sha(req.keyId + ':' + c).slice(0, 32);
+};
+const isId = (s) => typeof s === 'string' && /^[\w-]{1,40}$/.test(s);
+v1.get('/conversations', wrap(async (req, res) => {
+  const d = await store.load(ownerKey(req));
+  res.json({ result: { conversations: d.items } });
+}));
+v1.put('/conversations/:id', wrap(async (req, res) => {
+  const name = ownerKey(req), b = req.body || {};
+  if (!isId(req.params.id)) throw new ApiError(400, 'INVALID_ID', 'Conversation id must be 1 to 40 letters, digits, _ or -.');
+  if (!Array.isArray(b.messages) || b.messages.length > 60) throw new ApiError(400, 'INVALID_INPUT', '"messages" must be an array of at most 60 items.');
+  const messages = b.messages.filter((m) => m && ['user', 'assistant'].includes(m.role)).map((m) => m.role === 'user'
+    ? { role: 'user', text: String(m.text || '').slice(0, MAX_INPUT) }
+    : { role: 'assistant', data: m.data && typeof m.data === 'object' ? m.data : {} });
+  const item = { id: req.params.id, title: String(b.title || 'Chat').slice(0, 80), category: String(b.category || '').slice(0, 40),
+    updated: Number.isFinite(b.updated) ? b.updated : Date.now(), messages };
+  if (JSON.stringify(item).length > 200000) throw new ApiError(400, 'TOO_LARGE', 'Conversation is too large to store.');
+  const d = await store.load(name);
+  d.items = [item, ...d.items.filter((x) => x.id !== item.id)].sort((x, y) => y.updated - x.updated).slice(0, 30);
+  await store.save(d, name);
+  res.json({ result: { saved: true } });
+}));
+v1.delete('/conversations/:id', wrap(async (req, res) => {
+  const name = ownerKey(req), d = await store.load(name);
+  if (!d.items.some((x) => x.id === req.params.id)) throw new ApiError(404, 'NOT_FOUND', 'Conversation not found.');
+  d.items = d.items.filter((x) => x.id !== req.params.id);
+  await store.save(d, name);
+  res.json({ result: { deleted: true } });
+}));
+
+v1.post('/solve', wrap(async (req, res) => {
+  const r = await ask(prompts.solve(text(jsonBody(req).problem, 'problem')));
+  res.json(await job(req, 'solve.completed', r));
+}));
+v1.get('/formulas', wrap(async (req, res) => {
+  const r = await ask(prompts.formulas(text(req.query.topic, 'topic')));
+  res.json(await job(req, 'formulas.completed', r));
+}));
+v1.post('/explain', wrap(async (req, res) => {
+  const r = await ask(prompts.explain(text(jsonBody(req).concept, 'concept')));
+  res.json(await job(req, 'explain.completed', r));
+}));
+v1.post('/practice', wrap(async (req, res) => {
+  const body = jsonBody(req);
+  const topic = text(body.topic, 'topic');
+  const count = Number.isInteger(body.count) ? body.count : 3;
+  if (count < 1 || count > 10) throw new ApiError(400, 'INVALID_INPUT', '"count" must be an integer from 1 to 10.');
+  const difficulty = ['easy', 'medium', 'hard'].includes(body.difficulty) ? body.difficulty : 'medium';
+  const r = await ask(prompts.practice(topic, count, difficulty));
+  res.json(await job(req, 'practice.completed', r));
+}));
+
+function cleanPlot(p) {
+  if (!p || !Array.isArray(p.expressions)) return undefined;
+  const expressions = p.expressions.filter((e) => typeof e === 'string' && e.length <= 200).slice(0, 3);
+  if (!expressions.length) return undefined;
+  const a = Number(p.xmin), b = Number(p.xmax);
+  return { title: String(p.title || '').slice(0, 100), expressions, xmin: isFinite(a) ? a : -10, xmax: isFinite(b) && b > a ? b : 10 };
+}
+v1.post('/chat', wrap(async (req, res) => {
+  const body = jsonBody(req);
+  const message = text(body.message, 'message');
+  const o = body.options || {};
+  const history = (Array.isArray(body.history) ? body.history : []).slice(-6)
+    .filter((h) => h && ['user', 'assistant'].includes(h.role) && typeof h.text === 'string')
+    .map((h) => ({ role: h.role, text: h.text.slice(0, 600) }));
+  const r = await ask(prompts.chat(message, history, { steps: o.steps !== false, plot: !!o.plot, sheet: !!o.sheet }), CHAT_SYSTEM);
+  const sheet = Array.isArray(r.sheet) ? r.sheet
+    .filter((row) => row && typeof row === 'object')
+    .map((row) => ({ name: String(row.name || '').slice(0, 100), formula: String(row.formula || '').slice(0, 300), note: String(row.note || row.explanation || '').slice(0, 300) }))
+    .filter((row) => row.name || row.formula) : [];
+  const result = {
+    type: r.type === 'math' ? 'math' : 'chat',
+    category: ['calculus', 'linear-algebra', 'differential-equations'].includes(r.category) ? r.category : 'other',
+    topic: String(r.topic || '').slice(0, 80), reply: String(r.reply || ''),
+    steps: Array.isArray(r.steps) ? r.steps : [], formulas: Array.isArray(r.formulas) ? r.formulas : [],
+    answer: r.answer ? String(r.answer) : '', sheet, plot: cleanPlot(r.plot)
+  };
+  res.json(await job(req, 'chat.completed', result));
+}));
+
+const EVENTS = ['chat.completed', 'solve.completed', 'formulas.completed', 'explain.completed', 'practice.completed'];
+v1.post('/webhooks', wrap(async (req, res) => {
+  const body = jsonBody(req);
+  let u;
+  try { u = new URL(body.url); } catch { throw new ApiError(400, 'INVALID_URL', '"url" must be a valid absolute URL.'); }
+  const prod = !!process.env.VERCEL;
+  if (!['http:', 'https:'].includes(u.protocol) || (prod && u.protocol !== 'https:'))
+    throw new ApiError(400, 'INVALID_URL', prod ? 'Webhook URL must use https.' : 'Webhook URL must use http or https.');
+  if (prod && /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(u.hostname))
+    throw new ApiError(400, 'INVALID_URL', 'Webhook URL must be publicly reachable.');
+  const events = body.events === undefined ? EVENTS : body.events;
+  if (!Array.isArray(events) || !events.length || events.some((e) => !EVENTS.includes(e)))
+    throw new ApiError(400, 'INVALID_EVENTS', `"events" must be a non-empty array of: ${EVENTS.join(', ')}.`);
+  const db = await store.load();
+  const hook = { id: 'wh_' + crypto.randomBytes(4).toString('hex'), owner: req.keyId, url: u.toString(), events, created: new Date().toISOString() };
+  db.webhooks.push(hook); await store.save(db);
+  const { owner, ...pub } = hook;
+  res.status(201).json(pub);
+}));
+v1.get('/webhooks', wrap(async (req, res) => {
+  const db = await store.load();
+  res.json({ webhooks: db.webhooks.filter((h) => h.owner === req.keyId).map(({ owner, ...h }) => h) });
+}));
+v1.delete('/webhooks/:id', wrap(async (req, res) => {
+  const db = await store.load();
+  const i = db.webhooks.findIndex((h) => h.id === req.params.id && h.owner === req.keyId);
+  if (i < 0) throw new ApiError(404, 'NOT_FOUND', 'Webhook not found.');
+  db.webhooks.splice(i, 1); await store.save(db);
+  res.status(200).json({ deleted: true });
+}));
+
+app.use('/api/v1', v1);
+app.use('/api', (req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found.' } }));
+
+// ---------- errors ----------
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON.' } });
+  if (err instanceof ApiError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+  console.error(err);
+  res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Something went wrong on the server.' } });
+});
+
+module.exports = app;

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Documentation - Engineering Mathematics and Formula Assistant</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Engineering Mathematics and Formula Assistant</h1>
+  <nav><a href="index.html">Back to app</a><a href="docs.html" class="active">API Docs</a></nav>
+</div></header>
+<main class="wrap">
+<section class="active">
+<h2>API documentation</h2>
+<p class="hint">Base URL: <code>/api/v1</code>. All requests and responses are JSON. Replace <code>BASE</code> in the examples with your deployed URL.</p>
+
+<h3>Authentication</h3>
+<p>Send your API key in the <code>x-api-key</code> header on every request. Create keys with the admin endpoint below. Keys are stored hashed and shown only once. Each key is limited to 60 requests per minute.</p>
+<pre>curl -X POST BASE/api/v1/admin/keys \
+  -H "x-admin-key: YOUR_ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"name":"my-app"}'
+
+201 Created
+{ "id": "key_ab12cd34", "name": "my-app", "apiKey": "emk_...", "note": "Store this key now. It cannot be shown again." }</pre>
+
+<h3>Endpoints</h3>
+<table>
+<tr><th>Method</th><th>Path</th><th>Purpose</th><th>Auth</th></tr>
+<tr><td>POST</td><td>/admin/keys</td><td>Create a client API key</td><td>x-admin-key</td></tr>
+<tr><td>POST</td><td>/chat</td><td>Conversational endpoint used by the web app</td><td>x-api-key</td></tr>
+<tr><td>GET, PUT, DELETE</td><td>/conversations, /conversations/:id</td><td>Saved chat history for the web app (needs an x-client-id header)</td><td>x-api-key</td></tr>
+<tr><td>POST</td><td>/solve</td><td>Solve a problem step by step</td><td>x-api-key</td></tr>
+<tr><td>GET</td><td>/formulas?topic=</td><td>Formulas for a topic</td><td>x-api-key</td></tr>
+<tr><td>POST</td><td>/explain</td><td>Explain a concept</td><td>x-api-key</td></tr>
+<tr><td>POST</td><td>/practice</td><td>Generate practice questions</td><td>x-api-key</td></tr>
+<tr><td>POST</td><td>/webhooks</td><td>Register a webhook</td><td>x-api-key</td></tr>
+<tr><td>GET</td><td>/webhooks</td><td>List your webhooks</td><td>x-api-key</td></tr>
+<tr><td>DELETE</td><td>/webhooks/:id</td><td>Delete a webhook</td><td>x-api-key</td></tr>
+</table>
+
+<h3>POST /chat</h3>
+<p>Body: <code>message</code> (string), optional <code>history</code> (up to 6 items of <code>{"role":"user|assistant","text":"..."}</code>) and <code>options</code> (<code>{"steps":true,"plot":false,"sheet":false}</code>). Greetings and casual messages get a conversational reply from Gemini; maths questions return steps, formulas, answer and an optional plot.</p>
+<pre>curl -X POST BASE/api/v1/chat -H "x-api-key: KEY" -H "Content-Type: application/json" \
+  -d '{"message":"Plot sin(x)/x and explain its limit at 0","options":{"plot":true}}'
+
+200 OK
+{ "id": "job_...", "status": "completed",
+  "result": { "type": "math", "category": "calculus", "topic": "...", "reply": "...", "steps": [...],
+    "formulas": [...], "answer": "...", "sheet": [], "plot": { "title": "...", "expressions": ["sin(x)/x"], "xmin": -20, "xmax": 20 } } }</pre>
+
+<h3>POST /solve</h3>
+<p>Body: <code>problem</code> (string, up to 2000 characters).</p>
+<pre>curl -X POST BASE/api/v1/solve -H "x-api-key: KEY" -H "Content-Type: application/json" \
+  -d '{"problem":"Find the Laplace transform of t*e^(2t)"}'
+
+200 OK
+{ "id": "job_9f3a1c2b", "status": "completed",
+  "result": { "topic": "Laplace transforms",
+    "steps": [ { "title": "Apply the shifting theorem", "explanation": "..." } ],
+    "formulas": [ "$L\\{t^n\\} = n!/s^{n+1}$" ],
+    "answer": "$\\frac{1}{(s-2)^2}$" } }</pre>
+
+<h3>GET /formulas</h3>
+<p>Query: <code>topic</code> (string).</p>
+<pre>curl "BASE/api/v1/formulas?topic=Fourier%20series" -H "x-api-key: KEY"
+
+200 OK
+{ "id": "job_...", "status": "completed",
+  "result": { "topic": "Fourier series", "formulas": [ { "name": "...", "formula": "...", "note": "..." } ] } }</pre>
+
+<h3>POST /explain</h3>
+<p>Body: <code>concept</code> (string).</p>
+<pre>curl -X POST BASE/api/v1/explain -H "x-api-key: KEY" -H "Content-Type: application/json" \
+  -d '{"concept":"Divergence theorem"}'
+
+200 OK
+{ "id": "job_...", "status": "completed",
+  "result": { "concept": "...", "explanation": "...", "key_points": ["..."], "example": "..." } }</pre>
+
+<h3>POST /practice</h3>
+<p>Body: <code>topic</code> (string), <code>count</code> (integer 1 to 10, default 3), <code>difficulty</code> (easy, medium or hard; default medium).</p>
+<pre>curl -X POST BASE/api/v1/practice -H "x-api-key: KEY" -H "Content-Type: application/json" \
+  -d '{"topic":"Eigenvalues","count":2,"difficulty":"easy"}'
+
+200 OK
+{ "id": "job_...", "status": "completed",
+  "result": { "topic": "...", "questions": [ { "question": "...", "answer": "...", "hint": "..." } ] } }</pre>
+
+<h3>Webhooks</h3>
+<p>Register a URL to be notified whenever a job completes with your API key. Events: <code>chat.completed</code>, <code>solve.completed</code>, <code>formulas.completed</code>, <code>explain.completed</code>, <code>practice.completed</code>. If <code>events</code> is omitted, all events are sent. On the deployed site the URL must be https and publicly reachable.</p>
+<pre>curl -X POST BASE/api/v1/webhooks -H "x-api-key: KEY" -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/hook","events":["solve.completed"]}'
+
+201 Created
+{ "id": "wh_1a2b3c4d", "url": "https://example.com/hook", "events": ["solve.completed"], "created": "2026-12-01T10:00:00.000Z" }</pre>
+<p>Delivery: we send a POST with a JSON body and these headers:</p>
+<pre>Content-Type: application/json
+X-Event: solve.completed
+X-Signature: sha256=&lt;hex HMAC-SHA256 of the raw body&gt;
+
+{ "id": "evt_5d6e7f8a9b0c", "event": "solve.completed", "created": "2026-12-01T10:00:05.000Z",
+  "data": { "id": "job_9f3a1c2b", "status": "completed", "result": { ... } } }</pre>
+<p>Verify the signature by computing HMAC-SHA256 of the raw request body with the shared <code>WEBHOOK_SECRET</code> and comparing it to <code>X-Signature</code>. Respond with any 2xx status. Deliveries time out after 5 seconds and are not retried.</p>
+<pre>// Node.js verification
+const expected = 'sha256=' + crypto.createHmac('sha256', SECRET).update(rawBody).digest('hex');
+const valid = crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(req.get('X-Signature')));</pre>
+
+<h3>Status codes</h3>
+<table>
+<tr><th>Code</th><th>Meaning</th></tr>
+<tr><td>200</td><td>Request succeeded</td></tr>
+<tr><td>201</td><td>Resource created (API key, webhook)</td></tr>
+<tr><td>400</td><td>Invalid input, invalid JSON or input too long</td></tr>
+<tr><td>401</td><td>API key or admin key missing</td></tr>
+<tr><td>403</td><td>API key or admin key invalid</td></tr>
+<tr><td>404</td><td>Endpoint or webhook not found</td></tr>
+<tr><td>422</td><td>Input is not a mathematics or engineering topic</td></tr>
+<tr><td>429</td><td>Rate limit reached (ours or Gemini's)</td></tr>
+<tr><td>500</td><td>Unexpected server error</td></tr>
+<tr><td>502 / 503 / 504</td><td>Gemini unavailable, key missing or invalid, or timed out</td></tr>
+</table>
+<p>Errors always use this body:</p>
+<pre>{ "error": { "code": "INVALID_API_KEY", "message": "The API key is invalid or revoked." } }</pre>
+</section>
+</main>
+</body>
+</html>

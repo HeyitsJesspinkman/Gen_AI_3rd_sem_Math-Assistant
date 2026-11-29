@@ -1,0 +1,20 @@
+{
+  "name": "eng-math-assistant",
+  "version": "1.0.0",
+  "description": "Engineering Mathematics and Formula Assistant (Gemini + REST API + webhooks)",
+  "main": "app.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}
