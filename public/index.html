@@ -15,6 +15,8 @@
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/mathjs@13.1.1/lib/browser/math.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/plotly.js-basic-dist-min@2.35.2/plotly-basic.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js" integrity="sha512-GsLlZN/3F2ErC5ifS5QtgpiJtWd43JWSuIgh7mbzZ8zBps+dvLusV+eNQATqgA/HdeKFVgA5v3S/cIrLF7QnIg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/mathlive@0.111.4"></script>
 <script defer src="chat.js"></script>
 </head>
 <body>
@@ -29,6 +31,7 @@
     </nav>
     <div class="label">Recent</div>
     <nav id="list" aria-label="Recent chats"></nav>
+    <p id="historyStatus" role="status" aria-live="polite" hidden></p>
     <div class="foot">
       <div class="who"><span class="av">S</span>Student</div>
       <button id="gear" aria-label="Settings"></button>
@@ -47,13 +50,83 @@
       <form id="lf" class="frm"><input id="lq" placeholder="Search a topic, for example Laplace transforms" aria-label="Topic"><button class="pri">Search</button></form>
       <div id="topics" class="tchips"></div><div id="lres"></div>
     </div></section>
-    <section id="prac" class="view"><div class="inner2">
-      <h2>Practice Centre</h2>
-      <form id="pf" class="frm"><input id="pq" placeholder="Topic, for example Eigenvalues" aria-label="Topic">
-        <select id="pd" aria-label="Difficulty"><option>easy</option><option selected>medium</option><option>hard</option></select>
-        <select id="pn" aria-label="Number of questions"><option>3</option><option>5</option><option>8</option></select>
-        <button class="pri">Generate</button></form>
-      <div id="pres"></div>
+    <section id="prac" class="view"><div class="inner2 practice-page">
+      <header class="practice-heading">
+        <h2>Practice Centre</h2>
+        <p>Choose a mathematics topic and practise questions at your own pace.</p>
+      </header>
+      <section id="practiceSetup" class="practice-setup">
+        <h3>Choose a topic</h3>
+        <div class="practice-topic-grid" aria-label="Mathematics topics">
+          <button type="button" class="practice-topic" data-practice-topic="Calculus"><strong>Calculus</strong><span>Limits, derivatives and integrals</span><em>\(\int\), \(\frac{d}{dx}\), \(\lim\)</em></button>
+          <button type="button" class="practice-topic" data-practice-topic="Linear Algebra"><strong>Linear Algebra</strong><span>Matrices, eigenvalues and vector spaces</span><em>\(A\mathbf{x}=\lambda\mathbf{x}\)</em></button>
+          <button type="button" class="practice-topic" data-practice-topic="Differential Equations"><strong>Differential Equations</strong><span>ODEs, systems and applications</span><em>\(\frac{dy}{dx}+py=q\)</em></button>
+          <button type="button" class="practice-topic" data-practice-topic="Laplace Transforms"><strong>Laplace Transforms</strong><span>Transforms, inverses and ODE solving</span><em>\(\mathcal{L}\{f(t)\}\)</em></button>
+          <button type="button" class="practice-topic" data-practice-topic="Fourier Series"><strong>Fourier Series</strong><span>Series, coefficients and periodic functions</span><em>\(\sum_{n=-\infty}^{\infty}c_ne^{inx}\)</em></button>
+          <button type="button" class="practice-topic" data-practice-topic="Vector Calculus"><strong>Vector Calculus</strong><span>Fields, gradients, divergence and curl</span><em>\(\nabla\times F\)</em></button>
+          <button type="button" class="practice-topic" data-practice-topic="Eigenvalues"><strong>Eigenvalues</strong><span>Characteristic equations and eigenvectors</span><em>\(\det(A-\lambda I)=0\)</em></button>
+        </div>
+        <form id="pf" class="practice-config">
+          <input id="pq" type="hidden" value="Calculus">
+          <label>Difficulty
+            <select id="pd" aria-label="Difficulty"><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select>
+          </label>
+          <label>Questions
+            <select id="pn" aria-label="Number of questions"><option value="5">5 questions</option><option value="10">10 questions</option><option value="15">15 questions</option><option value="20">20 questions</option><option value="custom">Custom</option></select>
+          </label>
+          <label id="practiceCustomCountLabel" hidden>Custom question count (1–100)
+            <input id="pnCustom" type="number" min="1" max="100" step="1" inputmode="numeric" aria-label="Custom question count" placeholder="Enter a number">
+          </label>
+          <button class="pri" type="submit">Start Practice</button>
+        </form>
+      </section>
+      <div id="practiceError" class="practice-error" role="alert" hidden></div>
+      <section id="practiceWorkspace" class="practice-card practice-workspace" hidden>
+        <div class="practice-workspace-head">
+          <div><span id="practiceCounter">Question 1 of 3</span><h3 id="practiceQuestionTitle">Question</h3></div>
+          <button id="practiceExit" type="button" class="sec">End session</button>
+        </div>
+        <div id="practiceProgress" class="practice-progress" role="progressbar" aria-label="Session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="practiceProgressBar"></span></div>
+        <div id="practiceQuestion" class="practice-question"></div>
+        <label class="practice-answer-label" for="practiceAnswer">Your answer</label>
+        <div class="practice-answer-row">
+          <textarea id="practiceAnswer" rows="3" placeholder="Enter your answer"></textarea>
+          <button id="practiceMathKeyboardToggle" type="button" class="sec" aria-expanded="false" aria-controls="practiceMathKeyboard">Math Keyboard</button>
+        </div>
+        <div id="practiceMathKeyboardBackdrop" class="practice-keyboard-backdrop" hidden>
+          <section id="practiceMathKeyboard" class="practice-keyboard" role="dialog" aria-modal="true" aria-labelledby="practiceMathKeyboardTitle">
+            <header class="practice-keyboard-heading">
+              <div><h3 id="practiceMathKeyboardTitle">Math Keyboard</h3><p>Build an expression, then insert it at your answer cursor.</p></div>
+            </header>
+            <math-field id="practiceMathField" class="practice-math-field" aria-label="Editable mathematical expression"></math-field>
+            <div class="practice-math-preview"><span>KaTeX preview</span><div id="practiceMathPreview" aria-live="polite"></div></div>
+            <div id="practiceMathKeys" class="practice-math-key-groups"></div>
+            <p id="practiceKeyboardStatus" class="practice-keyboard-status" role="status" aria-live="polite" hidden></p>
+            <div class="practice-keyboard-actions">
+              <button id="practiceKeyboardBackspace" type="button" class="sec">Backspace</button>
+              <button id="practiceKeyboardClear" type="button" class="sec">Clear</button>
+              <button id="practiceKeyboardDone" type="button" class="pri">Done</button>
+            </div>
+          </section>
+        </div>
+        <div id="practiceFeedback" class="practice-feedback" role="status" hidden></div>
+        <div class="practice-actions">
+          <button id="practiceCheck" type="button" class="pri">Check answer</button>
+          <button id="practiceHint" type="button" class="sec">Get hint</button>
+          <button id="practiceSolution" type="button" class="sec">Show solution</button>
+        </div>
+        <div id="practiceHintText" class="practice-hint" hidden></div>
+        <div id="practiceSolutionText" class="practice-solution" hidden></div>
+        <div class="practice-navigation">
+          <button id="practicePrevious" type="button" class="sec">Previous</button>
+          <button id="practiceNext" type="button" class="pri">Next question</button>
+        </div>
+      </section>
+      <section id="practiceSummary" class="practice-card practice-summary" hidden></section>
+      <section class="practice-history">
+        <div class="practice-history-head"><h3>Recent sessions</h3><button id="practiceClearHistory" type="button" class="sec">Clear history</button></div>
+        <div id="practiceHistory"></div>
+      </section>
     </div></section>
     <div id="thread">
       <div id="inner">
@@ -67,7 +140,138 @@
     </div>
     <div id="comp">
       <div class="box">
-        <textarea id="in" rows="1" placeholder="Ask an engineering maths question" aria-label="Message"></textarea>
+        <div class="composer-tools">
+          <button id="attach" class="tool" type="button" aria-label="Attach a PNG or JPEG image">Attach image</button>
+          <button id="mathToggle" class="tool" type="button" aria-expanded="false" aria-controls="mathEditor">Math editor</button>
+          <input id="imageInput" type="file" accept="image/png,image/jpeg" hidden>
+        </div>
+        <div id="uploadPreview" class="upload-preview" hidden>
+          <img id="uploadThumb" alt="Selected mathematical question">
+          <span id="uploadName"></span>
+          <button id="removeImage" class="tool" type="button">Remove image</button>
+        </div>
+        <p id="uploadError" class="upload-error" aria-live="polite" hidden></p>
+        <div id="mathEditor" class="math-editor" hidden>
+          <div class="math-editor-heading">
+            <h3>Mathematical workspace</h3>
+            <p>Build and calculate expressions here, then send one or more equations to your tutor.</p>
+          </div>
+          <p id="mathLiveStatus" class="composer-error" role="status" hidden></p>
+          <div class="equation-actions" aria-label="Equation editing controls">
+            <button id="addEquation" type="button" title="Add a separate editable equation">Add equation</button>
+            <button id="undoEquation" type="button" title="Undo the last equation edit" disabled>Undo</button>
+            <button id="redoEquation" type="button" title="Redo the last undone edit" disabled>Redo</button>
+            <button id="evaluateEquation" type="button" title="Evaluate the selected numeric expression">Evaluate</button>
+            <button id="clearWorkspace" type="button" title="Clear all unsent text and equations">Clear All</button>
+            <button id="resetWorkspace" type="button" title="Restore the workspace to its initial state">Reset</button>
+          </div>
+          <div id="equationList" class="equation-list" role="list" aria-label="Select and delete equations"></div>
+          <p id="editorStatus" class="editor-status" role="status" aria-live="polite"></p>
+          <p id="calculatorResult" class="calculator-result" role="status" aria-live="polite" hidden></p>
+          <div class="math-preview" role="region" aria-label="Rendered mathematical expression">
+            <span class="math-preview-label">Rendered preview</span>
+            <div id="mathPreview" class="math-preview-output empty" aria-live="polite">Type an expression or insert a symbol to preview it.</div>
+          </div>
+          <div class="calculator-groups">
+            <details class="math-key-group" open>
+              <summary>Calculator</summary>
+              <div class="calculator-keypad" aria-label="Arithmetic and constants">
+                <button type="button" data-insert="7" title="Insert 7">7</button>
+                <button type="button" data-insert="8" title="Insert 8">8</button>
+                <button type="button" data-insert="9" title="Insert 9">9</button>
+                <button type="button" data-insert="\div" title="Divide">÷</button>
+                <button type="button" data-insert="4" title="Insert 4">4</button>
+                <button type="button" data-insert="5" title="Insert 5">5</button>
+                <button type="button" data-insert="6" title="Insert 6">6</button>
+                <button type="button" data-insert="\times" title="Multiply">×</button>
+                <button type="button" data-insert="1" title="Insert 1">1</button>
+                <button type="button" data-insert="2" title="Insert 2">2</button>
+                <button type="button" data-insert="3" title="Insert 3">3</button>
+                <button type="button" data-insert="-" title="Subtract">−</button>
+                <button type="button" data-insert="0" title="Insert 0">0</button>
+                <button type="button" data-insert="." title="Decimal point">.</button>
+                <button type="button" data-insert="=" title="Equals">=</button>
+                <button type="button" data-insert="+" title="Add">+</button>
+                <button type="button" data-insert="(" title="Open parenthesis">(</button>
+                <button type="button" data-insert=")" title="Close parenthesis">)</button>
+                <button type="button" data-insert="!" title="Factorial">!</button>
+                <button type="button" data-insert="\pi" title="Pi">π</button>
+                <button type="button" data-insert="e" title="Euler's number">e</button>
+              </div>
+            </details>
+            <details class="math-key-group">
+              <summary>Functions</summary>
+              <div class="calculator-keypad" aria-label="Scientific functions">
+                <button type="button" data-insert="\sin\left({}\right)" title="Sine (radians)">sin</button>
+                <button type="button" data-insert="\cos\left({}\right)" title="Cosine (radians)">cos</button>
+                <button type="button" data-insert="\tan\left({}\right)" title="Tangent (radians)">tan</button>
+                <button type="button" data-insert="\arcsin\left({}\right)" title="Inverse sine">sin⁻¹</button>
+                <button type="button" data-insert="\arccos\left({}\right)" title="Inverse cosine">cos⁻¹</button>
+                <button type="button" data-insert="\arctan\left({}\right)" title="Inverse tangent">tan⁻¹</button>
+                <button type="button" data-insert="\log_{10}\left({}\right)" title="Base-10 logarithm">log₁₀</button>
+                <button type="button" data-insert="\ln\left({}\right)" title="Natural logarithm">ln</button>
+                <button type="button" data-insert="\exp\left({}\right)" title="Exponential function">exp</button>
+              </div>
+            </details>
+            <details class="math-key-group">
+              <summary>Algebra and powers</summary>
+              <div class="calculator-keypad" aria-label="Algebraic expressions">
+                <button type="button" data-insert="\frac{}{}" title="Insert a fraction">Fraction</button>
+                <button type="button" data-insert="^{}" title="Insert an exponent">Superscript</button>
+                <button type="button" data-insert="_{}" title="Insert a subscript">Subscript</button>
+                <button type="button" data-insert="\sqrt{}" title="Insert a square root">Square root</button>
+                <button type="button" data-insert="\sqrt[n]{}" title="Insert an nth root">Nth root</button>
+                <button type="button" data-insert="{}\leq{}" title="Less than or equal to">≤</button>
+                <button type="button" data-insert="{}\geq{}" title="Greater than or equal to">≥</button>
+                <button type="button" data-insert="{}\neq{}" title="Not equal to">≠</button>
+              </div>
+            </details>
+            <details class="math-key-group">
+              <summary>Calculus and series</summary>
+              <div class="calculator-keypad" aria-label="Calculus expressions">
+                <button type="button" data-insert="\int_{}^{} {}\,dx" title="Insert an integral">Integral</button>
+                <button type="button" data-insert="\iint_{}^{} {}\,dA" title="Insert a double integral">Double integral</button>
+                <button type="button" data-insert="\iiint_{}^{} {}\,dV" title="Insert a triple integral">Triple integral</button>
+                <button type="button" data-insert="\sum_{i=1}^{n} {}" title="Insert a summation">Summation</button>
+                <button type="button" data-insert="\lim_{x\to {}} {}" title="Insert a limit">Limit</button>
+                <button type="button" data-insert="\frac{d}{dx}\left({}\right)" title="Insert a derivative">Derivative</button>
+                <button type="button" data-insert="\frac{\partial}{\partial x}\left({}\right)" title="Insert a partial derivative">Partial derivative</button>
+              </div>
+            </details>
+            <details class="math-key-group">
+              <summary>Matrices and determinants</summary>
+              <div class="calculator-keypad" aria-label="Matrix expressions">
+                <button type="button" data-insert="A\cdot B" title="Insert a matrix product">Matrix product</button>
+                <button type="button" data-insert="A^{-1}" title="Insert a matrix inverse">Matrix inverse</button>
+              </div>
+              <div class="matrix-tools">
+                <label>Rows <select id="matrixRows" aria-label="Matrix rows"></select></label>
+                <label>Columns <select id="matrixCols" aria-label="Matrix columns"></select></label>
+                <div id="matrixGrid" class="matrix-grid" role="group" aria-label="Editable matrix cells"></div>
+                <button id="insertMatrix" type="button" title="Insert the matrix shown in the grid">Insert matrix</button>
+                <button id="insertDeterminant" type="button" title="Insert the determinant of the square matrix">Insert determinant</button>
+                <p id="matrixError" class="upload-error" role="status" hidden></p>
+              </div>
+            </details>
+            <details class="math-key-group">
+              <summary>Greek symbols and grouping</summary>
+              <div class="calculator-keypad" aria-label="Greek symbols and grouping">
+                <button type="button" data-insert="\alpha" title="Alpha">α</button>
+                <button type="button" data-insert="\beta" title="Beta">β</button>
+                <button type="button" data-insert="\theta" title="Theta">θ</button>
+                <button type="button" data-insert="\pi" title="Pi">π</button>
+                <button type="button" data-insert="\left({}\right)" title="Insert grouped parentheses">Parentheses</button>
+                <button type="button" data-insert="\left[{}\right]" title="Insert grouped brackets">Brackets</button>
+                <button type="button" data-insert="\left\{{}\right\}" title="Insert grouped braces">Braces</button>
+              </div>
+            </details>
+          </div>
+        </div>
+        <label id="mathSourceLabel" class="math-source-label" for="composerEditor" hidden>Message with editable mathematics</label>
+        <p id="mathSourceHelp" class="math-source-help" hidden>Click an equation to edit it in place. Its LaTeX stays synchronized and is submitted with your text.</p>
+        <div id="composerEditor" class="composer-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" aria-describedby="mathSourceHelp" data-placeholder="Ask an engineering maths question"></div>
+        <textarea id="in" rows="1" hidden aria-hidden="true" tabindex="-1"></textarea>
+        <p id="composerError" class="composer-error" role="status" hidden></p>
         <div class="bar">
           <div class="chips">
             <button class="chip" data-opt="steps" aria-pressed="true">Step-by-step</button>
